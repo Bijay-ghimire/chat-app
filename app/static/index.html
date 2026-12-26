@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Chat App</title>
+</head>
+<body>
+  <h1>Chat Room</h1>
+  <ul id="messages"></ul>
+  <input id="text" placeholder="Type a message">
+  <button id="send">Send</button>
+
+  <script>
+    const ws = new WebSocket(`ws://${location.host}/ws`);
+    const input = document.getElementById("text");
+
+    ws.onmessage = (event) => {
+      const item = document.createElement("li");
+      item.textContent = event.data;
+      document.getElementById("messages").appendChild(item);
+    };
+
+    function send() {
+      if (input.value.trim() && ws.readyState === WebSocket.OPEN) {
+        ws.send(input.value);
+        input.value = "";
+      }
+    }
+
+    document.getElementById("send").onclick = send;
+    input.onkeydown = (e) => { if (e.key === "Enter") send(); };
+  </script>
+</body>
+</html>
