@@ -1,5 +1,8 @@
 import os
 import jwt
+import sqlite3
+from contextlib import closing
+from fastapi.concurrency import run_in_threadpool
 from fastapi import FastAPI,WebSocket,WebSocketDisconnect,HTTPException
 from pathlib import Path
 from fastapi.responses import FileResponse
@@ -11,7 +14,16 @@ app = FastAPI()
 
 SECRET_KEY = os.environ["SECRET_KEY"]
 password_hash = PasswordHash.recommended()
-users = {}  # username -> hashed password
+
+
+DB_PATH = os.environ.get("DB_PATH", "chat.db")
+
+def query(sql, params=()):
+    with closing(sqlite3.connect(DB_PATH)) as db, db:  # saves, then closes
+        return db.execute(sql, params).fetchall()
+
+query("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT NOT NULL)")
+query("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, username TEXT, text TEXT)")
 
 class User(BaseModel):
     username:str=Field(min_length=3,max_length=20)
@@ -19,14 +31,14 @@ class User(BaseModel):
 
 @app.post("/register", status_code=201)
 def register(user: User):
-    if user.username in users:
+    try:
+        query("INSERT INTO users VALUES (?, ?)", (user.username, password_hash.hash(user.password)))
+    except sqlite3.IntegrityError:
         raise HTTPException(409, "Username already taken")
-    users[user.username] = password_hash.hash(user.password)
-    return {"message": "registered"}
-
 @app.post("/login")
 def login(user: User):
-    hashed = users.get(user.username)
+    rows = query("SELECT password FROM users WHERE username = ?", (user.username,))
+    hashed = rows[0][0] if rows else None
     if not hashed or not password_hash.verify(user.password, hashed):
         raise HTTPException(401, "Wrong username or password")
     expires = datetime.now(timezone.utc) + timedelta(hours=1)
@@ -38,22 +50,32 @@ connections=[]
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
+    try:
+        token = await websocket.receive_text()
+        username = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])["sub"]
+    except jwt.InvalidTokenError:
+        await websocket.close(code=1008)
+        return
+    except WebSocketDisconnect:
+        return
+
     connections.append(websocket)
     try:
+        rows = await run_in_threadpool(query, "SELECT username, text FROM messages ORDER BY id DESC LIMIT 50")
+        for name, text in reversed(rows):
+            await websocket.send_text(f"{name}: {text}")
         while True:
-            message= await websocket.receive_text()
+            message = await websocket.receive_text()
+            await run_in_threadpool(query, "INSERT INTO messages (username, text) VALUES (?, ?)", (username, message))
             for connection in list(connections):
                 try:
-                 await connection.send_text(message)
+                    await connection.send_text(f"{username}: {message}")
                 except Exception:
                     pass
-    
-    
     except WebSocketDisconnect:
         pass
     finally:
         connections.remove(websocket)
-
         
 @app.get("/")
 def home():

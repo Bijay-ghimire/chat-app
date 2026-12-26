@@ -6,29 +6,59 @@
 </head>
 <body>
   <h1>Chat Room</h1>
+  <input id="username" placeholder="Username">
+  <input id="password" type="password" placeholder="Password">
+  <button id="register">Register</button>
+  <button id="login">Login</button>
+  <p id="status"></p>
   <ul id="messages"></ul>
   <input id="text" placeholder="Type a message">
   <button id="send">Send</button>
 
   <script>
-    const ws = new WebSocket(`ws://${location.host}/ws`);
-    const input = document.getElementById("text");
+    let ws = null;
+const $ = (id) => document.getElementById(id);
 
-    ws.onmessage = (event) => {
-      const item = document.createElement("li");
-      item.textContent = event.data;
-      document.getElementById("messages").appendChild(item);
-    };
+function post(path) {
+  return fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: $("username").value, password: $("password").value })
+  });
+}
 
-    function send() {
-      if (input.value.trim() && ws.readyState === WebSocket.OPEN) {
-        ws.send(input.value);
-        input.value = "";
-      }
-    }
+$("register").onclick = async () => {
+  const res = await post("/register");
+  $("status").textContent = res.ok ? "Registered, now log in" : "Registration failed";
+};
 
-    document.getElementById("send").onclick = send;
-    input.onkeydown = (e) => { if (e.key === "Enter") send(); };
+$("login").onclick = async () => {
+  const res = await post("/login");
+  if (!res.ok) { $("status").textContent = "Login failed"; return; }
+  const { access_token } = await res.json();
+
+  if (ws) ws.close();
+  $("messages").textContent = "";
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { ws.send(access_token); $("status").textContent = "Connected"; };
+  ws.onclose = () => { $("status").textContent = "Disconnected"; };
+  ws.onmessage = (event) => {
+    const item = document.createElement("li");
+    item.textContent = event.data;
+    $("messages").appendChild(item);
+  };
+};
+
+function send() {
+  const text = $("text").value;
+  if (text.trim() && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(text);
+    $("text").value = "";
+  }
+}
+
+$("send").onclick = send;
+$("text").onkeydown = (e) => { if (e.key === "Enter") send(); };
   </script>
 </body>
 </html>
