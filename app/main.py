@@ -1,7 +1,6 @@
+import psycopg
 import os
 import jwt
-import sqlite3
-from contextlib import closing
 from fastapi.concurrency import run_in_threadpool
 from fastapi import FastAPI,WebSocket,WebSocketDisconnect,HTTPException
 from pathlib import Path
@@ -15,16 +14,15 @@ app = FastAPI()
 SECRET_KEY = os.environ["SECRET_KEY"]
 password_hash = PasswordHash.recommended()
 
-
-DB_PATH = os.environ.get("DB_PATH", "chat.db")
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 def query(sql, params=()):
-    with closing(sqlite3.connect(DB_PATH)) as db, db:  # saves, then closes
-        return db.execute(sql, params).fetchall()
+    with psycopg.connect(DATABASE_URL) as db:  # saves, then closes
+        cursor = db.execute(sql, params)
+        return cursor.fetchall() if cursor.description else []
 
 query("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, password TEXT NOT NULL)")
-query("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, username TEXT, text TEXT)")
-
+query("CREATE TABLE IF NOT EXISTS messages (id SERIAL PRIMARY KEY, username TEXT, text TEXT)")
 class User(BaseModel):
     username:str=Field(min_length=3,max_length=20)
     password:str=Field(min_length=6,max_length=100)
@@ -32,12 +30,12 @@ class User(BaseModel):
 @app.post("/register", status_code=201)
 def register(user: User):
     try:
-        query("INSERT INTO users VALUES (?, ?)", (user.username, password_hash.hash(user.password)))
-    except sqlite3.IntegrityError:
+        query("INSERT INTO users VALUES (%s, %s)", (user.username, password_hash.hash(user.password)))
+    except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "Username already taken")
 @app.post("/login")
 def login(user: User):
-    rows = query("SELECT password FROM users WHERE username = ?", (user.username,))
+    rows = query("SELECT password FROM users WHERE username = %s", (user.username,))
     hashed = rows[0][0] if rows else None
     if not hashed or not password_hash.verify(user.password, hashed):
         raise HTTPException(401, "Wrong username or password")
@@ -66,7 +64,7 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.send_text(f"{name}: {text}")
         while True:
             message = await websocket.receive_text()
-            await run_in_threadpool(query, "INSERT INTO messages (username, text) VALUES (?, ?)", (username, message))
+            await run_in_threadpool(query, "INSERT INTO messages (username, text) VALUES (%s, %s)", (username, message))
             for connection in list(connections):
                 try:
                     await connection.send_text(f"{username}: {message}")
